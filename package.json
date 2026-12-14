@@ -1,0 +1,9 @@
+{
+  "name": "login-google-seguro",
+  "private": true,
+  "type": "module",
+  "description": "Skill e código de referência de login com o Google (OIDC) validado no servidor.",
+  "license": "MIT",
+  "engines": { "node": ">=22.5" },
+  "scripts": { "test": "node --test referencia/tests/*.test.js" }
+}
