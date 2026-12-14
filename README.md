@@ -22,7 +22,7 @@ escapariam do middleware.
 
 ## Instalar no Claude
 
-1. Baixe o `login-google-seguro.zip` da [página de releases](../../releases/latest).
+1. Baixe o [`dist/login-google-seguro.zip`](dist/login-google-seguro.zip) (botão de download na página do arquivo).
 2. No claude.ai: **Configurações → Capacidades → Skills → Enviar skill** e escolha o arquivo.
 
 A skill passa a ser usada sempre que um projeto precisar de login, área restrita ou proteção de páginas e API.
