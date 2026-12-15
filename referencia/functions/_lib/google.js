@@ -40,6 +40,27 @@ export function origemPublica(request, cfg) {
   return url.origin;
 }
 
+/**
+ * Login Google ligado? Só com AUTH_MODO=google e a configuração completa. Desligado, nenhuma sessão nova é
+ * criada pelo Google e as sessões existentes deixam de valer (a proteção anterior continua no lugar).
+ */
+export const loginGoogleAtivo = (env) => env.AUTH_MODO === 'google' && !!configGoogle(env);
+
+/**
+ * O "email_verified" do Google só comprova a posse ATUAL da caixa para endereços do Gmail e para contas do
+ * Google Workspace (claim "hd" igual ao domínio do e-mail). Em outras contas Google ele pode refletir uma
+ * verificação antiga: nesses casos a vinculação exige um código enviado ao e-mail (identidade.js).
+ * https://developers.google.com/identity/gsi/web/guides/verify-google-id-token
+ */
+export function emailConfiavel(claims) {
+  if (!(claims.email_verified === true || claims.email_verified === 'true')) return false;
+  const email = String(claims.email || '').trim().toLowerCase();
+  const dominio = email.split('@')[1] || '';
+  if (dominio === 'gmail.com' || dominio === 'googlemail.com') return true;
+  const hd = String(claims.hd || '').trim().toLowerCase();
+  return !!hd && hd === dominio;
+}
+
 /** Só caminhos relativos do próprio site (evita redirecionamento aberto). */
 export function voltaSegura(v) {
   v = String(v || '');

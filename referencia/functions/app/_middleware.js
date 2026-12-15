@@ -2,7 +2,7 @@
 import { autenticar } from '../_lib/acesso.js';
 import { garantirEsquema } from '../_lib/db.js';
 import { papelDe } from '../_lib/usuarios.js';
-import { configGoogle } from '../_lib/google.js';
+import { configGoogle, loginGoogleAtivo } from '../_lib/google.js';
 import { pagina, esc } from '../_lib/pagina.js';
 
 export async function onRequest(context) {
@@ -16,7 +16,7 @@ export async function onRequest(context) {
   }
   if (!quem) {
     const cfg = configGoogle(env);
-    if (!cfg) return pagina('Login indisponível', 'O login com o Google ainda não foi configurado neste servidor.', 503);
+    if (!cfg || !loginGoogleAtivo(env)) return pagina('Login necessário', 'O acesso a esta área não está disponível agora.', 401);
     const u = new URL(request.url);
     return Response.redirect(`${cfg.origem}/api/auth/google/entrar?volta=${encodeURIComponent(u.pathname + u.search)}`, 302);
   }

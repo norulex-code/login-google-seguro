@@ -23,6 +23,11 @@ export const apagarSessao = () => `${COOKIE_SESSAO}=; Path=/; Secure; HttpOnly; 
 export const cookieEstado = (state) => `${COOKIE_ESTADO}=${state}; Path=/; Secure; HttpOnly; SameSite=None; Max-Age=600`;
 export const apagarEstado = () => `${COOKIE_ESTADO}=; Path=/; Secure; HttpOnly; SameSite=None; Max-Age=0`;
 
+// Vinculação aguardando o código enviado por e-mail (10 minutos). __Host- exige Path=/. Lax: a página do código abre logo após o retorno vindo do Google.
+export const COOKIE_VINCULO = '__Host-vinculo';
+export const cookieVinculo = (token) => `${COOKIE_VINCULO}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600`;
+export const apagarVinculo = () => `${COOKIE_VINCULO}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
+
 export async function criarSessao(db, usuario, request, { provedor = 'google', sub = null } = {}) {
   const token = aleatorio(32);
   const t = new Date();
@@ -60,4 +65,5 @@ export const stmtRevogarSessoes = (db, usuario) => db.prepare('DELETE FROM sesso
 export const limparExpirados = (db) => [
   db.prepare('DELETE FROM sessoes WHERE expira_em <= ?').bind(agora()),
   db.prepare('DELETE FROM oauth_estados WHERE expira_em <= ?').bind(agora()),
+  db.prepare('DELETE FROM vinculos_pendentes WHERE expira_em <= ?').bind(agora()),
 ];

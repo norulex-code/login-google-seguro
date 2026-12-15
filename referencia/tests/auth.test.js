@@ -4,14 +4,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { d1 } from './apoio/d1.js';
 import { COMANDOS } from '../functions/_lib/schema.js';
-import { verificarIdToken, voltaSegura, configGoogle, origemPublica, URL_CHAVES, sha256 } from '../functions/_lib/google.js';
+import { verificarIdToken, voltaSegura, configGoogle, origemPublica, emailConfiavel, URL_CHAVES, sha256 } from '../functions/_lib/google.js';
 import { resolverLogin, desvincular } from '../functions/_lib/identidade.js';
-import { lerSessao, criarSessao, COOKIE_SESSAO, COOKIE_ESTADO } from '../functions/_lib/sessao.js';
+import { lerSessao, criarSessao, COOKIE_SESSAO, COOKIE_ESTADO, COOKIE_VINCULO } from '../functions/_lib/sessao.js';
 import { garantirEsquema } from '../functions/_lib/db.js';
 import { onRequestGet as entrar } from '../functions/api/auth/google/entrar.js';
 import { onRequestPost as retorno } from '../functions/api/auth/google/retorno.js';
 import { onRequestPost as sair } from '../functions/api/auth/sair.js';
 import { onRequest as mwApi } from '../functions/api/app/_middleware.js';
+import { onRequestGet as confirmarGet, onRequestPost as confirmarPost } from '../functions/api/auth/google/confirmar.js';
 
 const CLIENT = '123-abc.apps.googleusercontent.com';
 const ORIGEM = 'https://app.exemplo.com.br';
@@ -33,12 +34,12 @@ async function assinar(dados, { chave = par.privateKey, cab = { alg: 'RS256', ki
   return `${h}.${p}.${b64u(s)}`;
 }
 const agoraS = () => Math.floor(Date.now() / 1000);
-const claims = (x = {}) => ({ iss: 'https://accounts.google.com', aud: CLIENT, azp: CLIENT, sub: '1001', email: 'ana@exemplo.com', email_verified: true, iat: agoraS(), exp: agoraS() + 3600, nonce: 'N1', ...x });
+const claims = (x = {}) => ({ iss: 'https://accounts.google.com', aud: CLIENT, azp: CLIENT, sub: '1001', email: 'ana@exemplo.com', email_verified: true, hd: 'exemplo.com', iat: agoraS(), exp: agoraS() + 3600, nonce: 'N1', ...x });
 const verif = (t, o = {}) => verificarIdToken(t, { clientId: CLIENT, nonce: 'N1', chaves: CHAVES, ...o });
 const recusa = async (t, msg, o) => assert.rejects(verif(t, o), (e) => { assert.match(e.message, msg); return true; });
 
-async function banco(usuarios = []) {
-  const db = d1();
+async function banco(usuarios = [], opcoes = {}) {
+  const db = d1(opcoes);
   await db.batch(COMANDOS.map((c) => db.prepare(c)));
   await garantirEsquema(db); // marca o esquema como pronto para os handlers
   for (const u of usuarios)
@@ -140,14 +141,14 @@ test('origem pública: confia no host repassado só quando vem do Worker da zona
 });
 
 // ---------------------------------------------------------------- fluxo completo pelo handler de retorno
-async function iniciar(db) {
-  const r = await entrar({ request: new Request(ORIGEM + '/api/auth/google/entrar?volta=/app/%23contas'), env: env(db) });
+async function iniciar(db, x = {}) {
+  const r = await entrar({ request: new Request(ORIGEM + '/api/auth/google/entrar?volta=/app/%23contas'), env: env(db, x) });
   const g = new URL(r.headers.get('location'));
   return { state: g.searchParams.get('state'), nonce: g.searchParams.get('nonce') };
 }
-async function voltar(db, { state, nonce }, c = {}, { cookie = state, url = ORIGEM + '/api/auth/google/retorno', token } = {}) {
+async function voltar(db, { state, nonce }, c = {}, { cookie = state, url = ORIGEM + '/api/auth/google/retorno', token, x = {} } = {}) {
   const form = new URLSearchParams({ state, id_token: token ?? (await assinar(claims({ nonce, ...c }))) });
-  return retorno({ request: new Request(url, { method: 'POST', body: form, headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `${COOKIE_ESTADO}=${cookie}` } }), env: env(db) });
+  return retorno({ request: new Request(url, { method: 'POST', body: form, headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `${COOKIE_ESTADO}=${cookie}` } }), env: env(db, x) });
 }
 const cookieDe = (r) => (r.headers.getSetCookie().find((c) => c.startsWith(COOKIE_SESSAO + '=') && !c.includes('Max-Age=0')) || '').split(';')[0];
 
@@ -315,4 +316,132 @@ test('caminhos codificados para áreas protegidas não chegam aos arquivos está
   assert.equal((await ir('/%E0%A4%A')).status, 400);
   for (const p of ['/app/', '/fotos/a%20b.jpg', '/login/', '/'])
     assert.equal(await (await ir(p)).text(), 'estático', p);
+});
+
+// ---------------------------------------------------------------- e-mail fora do Gmail/Workspace: código por e-mail
+test('email_verified só basta no Gmail e no Workspace (hd igual ao domínio)', () => {
+  assert.equal(emailConfiavel({ email: 'Ana@Gmail.com', email_verified: true }), true);
+  assert.equal(emailConfiavel({ email: 'ana@googlemail.com', email_verified: true }), true);
+  assert.equal(emailConfiavel({ email: 'ana@empresa.com', email_verified: true, hd: 'empresa.com' }), true);
+  assert.equal(emailConfiavel({ email: 'ana@empresa.com', email_verified: true }), false);
+  assert.equal(emailConfiavel({ email: 'ana@empresa.com', email_verified: true, hd: 'outra.com' }), false);
+  assert.equal(emailConfiavel({ email: 'ana@gmail.com', email_verified: false }), false);
+});
+
+function correio() {
+  const enviados = [];
+  return { enviados, x: { EMAIL: { send: async (m) => { enviados.push(m); return { messageId: 'm' + enviados.length }; } }, EMAIL_REMETENTE: 'login@exemplo.com.br' } };
+}
+const codigoDe = (m) => /(\d{6})/.exec(m.text)[1];
+const vinculoDe = (r) => (r.headers.getSetCookie().find((c) => c.startsWith(COOKIE_VINCULO + '=') && !c.includes('Max-Age=0')) || '').split(';')[0];
+const confirmar = (db, x, ck, codigo, origin = ORIGEM) => confirmarPost({ request: new Request(ORIGEM + '/api/auth/google/confirmar', { method: 'POST', body: new URLSearchParams({ codigo }), headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: ck, ...(origin ? { origin } : {}) } }), env: env(db, x) });
+
+test('e-mail fora do Gmail/Workspace: pede código e não mexe na conta enquanto ele não for confirmado', async () => {
+  const db = await banco([{ email: 'ana@exemplo.com', verificado: 0, senha: 'h-local' }]);
+  await criarSessao(db, 'ana@exemplo.com', new Request(ORIGEM + '/'), { provedor: 'local' });
+  const m = correio();
+  const r = await voltar(db, await iniciar(db), { hd: undefined }, { x: m.x });
+  assert.equal(r.status, 303);
+  assert.equal(r.headers.get('location'), ORIGEM + '/api/auth/google/confirmar');
+  assert.equal(cookieDe(r), '', 'sem sessão antes do código');
+  assert.match(r.headers.getSetCookie().join('\n'), /__Host-vinculo=[^;]+; Path=\/; Secure; HttpOnly; SameSite=Lax/);
+  assert.equal(m.enviados.length, 1);
+  assert.equal(m.enviados[0].to, 'ana@exemplo.com');
+  // pendente: senha, sessões e identidades intactas; o código não fica em claro no banco
+  assert.equal(linha(db, 'SELECT senha_hash FROM usuarios').senha_hash, 'h-local');
+  assert.equal(conta(db, 'SELECT COUNT(*) FROM sessoes'), 1);
+  assert.equal(conta(db, 'SELECT COUNT(*) FROM identidades'), 0);
+  assert.equal(conta(db, 'SELECT COUNT(*) FROM vinculos_pendentes WHERE codigo_hash LIKE ?', '%' + codigoDe(m.enviados[0]) + '%'), 0);
+  // a página mostra o e-mail mascarado
+  const ck = vinculoDe(r);
+  const pg = await (await confirmarGet({ request: new Request(ORIGEM + '/api/auth/google/confirmar', { headers: { cookie: ck } }), env: env(db, m.x) })).text();
+  assert.match(pg, /a\*\*@exemplo\.com/);
+
+  // código certo: vincula com a limpeza da regra 4, cria a sessão e volta para onde ia
+  const ok = await confirmar(db, m.x, ck, codigoDe(m.enviados[0]));
+  assert.equal(ok.status, 303);
+  assert.equal(ok.headers.get('location'), ORIGEM + '/app/#contas');
+  assert.equal((await lerSessao(db, pedido(cookieDe(ok)))).usuario, 'ana@exemplo.com');
+  assert.equal(linha(db, 'SELECT senha_hash FROM usuarios').senha_hash, null);
+  assert.equal(conta(db, "SELECT COUNT(*) FROM sessoes WHERE provedor = 'local'"), 0);
+  assert.equal(JSON.parse(linha(db, "SELECT depois FROM auditoria WHERE acao = 'vincular_google'").depois).prova_do_email, 'codigo');
+  // uso único
+  assert.equal((await confirmar(db, m.x, ck, codigoDe(m.enviados[0]))).status, 400);
+});
+
+test('código: errado conta tentativas e bloqueia na 5ª; vencido não vale; exige Origin', async () => {
+  const db = await banco([{ email: 'ana@exemplo.com' }]);
+  const m = correio();
+  const ck = vinculoDe(await voltar(db, await iniciar(db), { hd: undefined }, { x: m.x }));
+  const certo = codigoDe(m.enviados[0]), errado = certo === '000000' ? '111111' : '000000';
+  assert.equal((await confirmar(db, m.x, ck, certo, null)).status, 403, 'sem Origin');
+  assert.equal((await confirmar(db, m.x, ck, certo, 'https://evil.com')).status, 403);
+  for (let i = 1; i <= 4; i++) {
+    const r = await confirmar(db, m.x, ck, errado);
+    assert.equal(r.status, 400);
+    assert.match(await r.text(), new RegExp(`Restam ${5 - i}`));
+  }
+  assert.equal((await confirmar(db, m.x, ck, errado)).status, 429);
+  assert.equal((await confirmar(db, m.x, ck, certo)).status, 400, 'bloqueado mesmo com o código certo');
+  assert.equal(conta(db, 'SELECT COUNT(*) FROM identidades'), 0);
+
+  const db2 = await banco([{ email: 'ana@exemplo.com' }]);
+  const m2 = correio();
+  const ck2 = vinculoDe(await voltar(db2, await iniciar(db2), { hd: undefined }, { x: m2.x }));
+  db2.sql.prepare("UPDATE vinculos_pendentes SET expira_em = '2000-01-01T00:00:00.000Z'").run();
+  assert.equal((await confirmar(db2, m2.x, ck2, codigoDe(m2.enviados[0]))).status, 400);
+  assert.equal(conta(db2, 'SELECT COUNT(*) FROM identidades'), 0);
+});
+
+test('sem envio de e-mail configurado: recusa a vinculação (falha fechada) e não altera nada', async () => {
+  const db = await banco([{ email: 'ana@exemplo.com', senha: 'h' }]);
+  const r = await voltar(db, await iniciar(db), { hd: undefined });
+  assert.equal(r.status, 403);
+  assert.equal(cookieDe(r), '');
+  assert.equal(vinculoDe(r), '');
+  assert.equal(conta(db, 'SELECT COUNT(*) FROM vinculos_pendentes'), 0);
+  assert.equal(linha(db, 'SELECT senha_hash FROM usuarios').senha_hash, 'h');
+  // reenvio rápido é limitado
+  const m = correio();
+  await voltar(db, await iniciar(db), { hd: undefined }, { x: m.x });
+  assert.equal((await voltar(db, await iniciar(db), { hd: undefined }, { x: m.x })).status, 429);
+  assert.equal(m.enviados.length, 1);
+});
+
+// ---------------------------------------------------------------- state de uso único sob concorrência
+test('mesmo state enviado em paralelo cria no máximo uma sessão', async () => {
+  const db = await banco([{ email: 'ana@exemplo.com' }], { latencia: true });
+  const e = await iniciar(db);
+  const token = await assinar(claims({ nonce: e.nonce }));
+  const rs = await Promise.all(Array.from({ length: 5 }, () => voltar(db, e, {}, { token })));
+  assert.equal(rs.filter((r) => r.status === 303).length, 1);
+  assert.equal(conta(db, 'SELECT COUNT(*) FROM sessoes'), 1);
+});
+
+test('mesmo código de confirmação enviado em paralelo vincula e cria sessão uma vez só', async () => {
+  const db = await banco([{ email: 'ana@exemplo.com' }], { latencia: true });
+  const m = correio();
+  const ck = vinculoDe(await voltar(db, await iniciar(db), { hd: undefined }, { x: m.x }));
+  const rs = await Promise.all(Array.from({ length: 5 }, () => confirmar(db, m.x, ck, codigoDe(m.enviados[0]))));
+  assert.equal(rs.filter((r) => r.status === 303).length, 1);
+  assert.equal(conta(db, 'SELECT COUNT(*) FROM sessoes'), 1);
+  assert.equal(conta(db, 'SELECT COUNT(*) FROM identidades'), 1);
+});
+
+// ---------------------------------------------------------------- AUTH_MODO
+test('modo desligado: não inicia login, não aceita retorno e as sessões do Google deixam de valer', async () => {
+  const db = await banco([{ email: 'ana@exemplo.com' }]);
+  const e = await iniciar(db);
+  const ck = cookieDe(await voltar(db, await iniciar(db)));
+  assert.ok(ck);
+  const off = env(db, { AUTH_MODO: '' });
+  assert.equal((await entrar({ request: new Request(ORIGEM + '/api/auth/google/entrar'), env: off })).status, 503);
+  const form = new URLSearchParams({ state: e.state, id_token: await assinar(claims({ nonce: e.nonce })) });
+  const r = await retorno({ request: new Request(ORIGEM + '/api/auth/google/retorno', { method: 'POST', body: form, headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `${COOKIE_ESTADO}=${e.state}` } }), env: off });
+  assert.equal(r.status, 503);
+  assert.equal(conta(db, 'SELECT COUNT(*) FROM sessoes'), 1, 'nenhuma sessão nova');
+  const data = {};
+  const api = await mwApi({ request: pedido(ck), env: off, data, next: async () => new Response('ok') });
+  assert.equal(api.status, 401, 'sessão do Google ignorada com o modo desligado');
+  assert.equal((await mwApi({ request: pedido(ck), env: env(db), data: {}, next: async () => new Response('ok') })).status, 200);
 });

@@ -26,6 +26,8 @@ adapte para a plataforma do projeto mantendo todas as regras abaixo.
 ### 2. Token validado no backend; identidade pelo `sub`
 - Fluxo: `response_type=id_token`, `response_mode=form_post`, `state` aleatório ligado a um cookie `__Host-` do navegador
   e guardado no banco (hash, uso único, 10 min), `nonce` aleatório guardado no servidor.
+- O `state` é consumido numa única operação atômica (`DELETE … WHERE id_hash = ? AND expira_em > ? RETURNING nonce, volta`):
+  nunca ler e apagar em passos separados, senão duas requisições paralelas com o mesmo state passam as duas.
 - O servidor valida o ID Token: só RS256 com `kid` conhecido do JWKS oficial (`https://www.googleapis.com/oauth2/v3/certs`,
   com cache e nova busca quando o kid é desconhecido), assinatura, `iss` (`https://accounts.google.com` ou
   `accounts.google.com`), `aud` = client id (e `azp` quando presente), `exp` e `iat` com folga de 60 s, `nonce`, `sub`.
@@ -37,10 +39,23 @@ adapte para a plataforma do projeto mantendo todas as regras abaixo.
 ### 3. Vinculação sem pré-sequestro
 - Só vincula a uma conta local se `email_verified === true` no Google e a conta local existir e estiver ativa
   (cadastro feito por administrador; nunca criar conta automaticamente, salvo pedido explícito).
+- `email_verified` só comprova a posse ATUAL da caixa no Gmail (`@gmail.com`/`@googlemail.com`) e no Google Workspace
+  (claim `hd` igual ao domínio do e-mail). Nos outros casos ele pode refletir uma verificação antiga
+  ([documentação do Google](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)): a primeira
+  vinculação fica pendente até a pessoa digitar um código de 6 dígitos enviado ao e-mail (uso único, 10 min,
+  5 tentativas, reenvio limitado, só o hash no banco, consumo atômico). Enquanto está pendente, a conta local não muda.
+  Sem envio de e-mail configurado, recusar a vinculação (falha fechada).
 - Se o e-mail da conta local nunca foi confirmado (convite digitado por terceiros conta como não confirmado):
   apagar a senha local (`senha_hash = NULL`), marcar como verificado e encerrar TODAS as sessões ativas dessa conta,
   tudo na mesma transação da criação do vínculo, com registro em auditoria.
 - Desvincular (administrador) apaga a identidade, volta `email_verificado = 0` e derruba as sessões.
+- O projeto não tem login por senha local; se um dia tiver, a primeira vinculação de uma conta local já confirmada
+  também deve exigir a reautenticação local antes de alterar credenciais ou sessões.
+
+### 4. Modo de ativação (`AUTH_MODO`)
+- O login Google só funciona com `AUTH_MODO=google`. Desligado: `entrar`, `retorno` e `confirmar` respondem 503
+  (nenhuma sessão nova), as sessões do Google deixam de valer e entra a proteção anterior do projeto
+  (`autenticarAnterior` em `acesso.js`, que por padrão recusa todos). Serve para a migração e para voltar atrás.
 
 ## Sessões e o resto da proteção
 - Sessão própria: token aleatório de 256 bits no cookie `__Host-…; Secure; HttpOnly; SameSite=Lax`; no banco só o
@@ -61,7 +76,9 @@ token válido; assinatura adulterada; outra chave; `alg` none/HS256; kid desconh
 iat no futuro; nonce trocado; sem sub; state de outro navegador, reutilizado ou de outra origem; e-mail enviado pelo
 navegador ignorado; mesmo sub com e-mail novo; sub novo com e-mail já vinculado; e-mail não verificado; conta local não
 confirmada perde senha e sessões; vinculação atômica; desvincular; sessão expirada/conta desativada; Origin nas escritas;
-caminhos codificados.
+caminhos codificados; e-mail fora do Gmail/Workspace fica pendente sem alterar a conta; código certo, errado (5
+tentativas), vencido, reutilizado e sem Origin; sem envio de e-mail → recusa; state e código enviados em paralelo
+criam no máximo uma sessão (banco de teste com latência); modo desligado.
 
 ## Implantação (ordem segura)
 1. Implementar e testar com o login antigo ainda ativo; publicar com o modo novo desligado (ex.: `AUTH_MODO` vazio).
@@ -74,16 +91,21 @@ caminhos codificados.
 
 ## Arquivos de referência (Cloudflare Pages Functions + D1; testes com `npm test`, Node 22.5+)
 - `referencia/schema.sql` (e `functions/_lib/schema.js`, gerado dele): `usuarios`, `identidades`, `sessoes`,
-  `oauth_estados`, `auditoria`.
+  `oauth_estados`, `vinculos_pendentes`, `auditoria`.
 - `referencia/functions/_lib/google.js`: configuração, origem pública, validação do ID Token, utilitários.
 - `referencia/functions/_lib/sessao.js`: cookies `__Host-` e sessões (só o hash no banco).
-- `referencia/functions/_lib/identidade.js`: conta pelo `sub` e vinculação sem pré-sequestro.
+- `referencia/functions/_lib/identidade.js`: conta pelo `sub`, vinculação sem pré-sequestro e confirmação por código.
+- `referencia/functions/_lib/email.js`: envio do código (Cloudflare Email Service, binding `EMAIL`).
 - `referencia/functions/_lib/acesso.js`, `usuarios.js`, `db.js`, `pagina.js`: sessão → usuário, papéis, banco, páginas.
-- `referencia/functions/api/auth/google/entrar.js` e `retorno.js`, `api/auth/sair.js`: o fluxo de login e saída.
+- `referencia/functions/api/auth/google/entrar.js`, `retorno.js` e `confirmar.js`, `api/auth/sair.js`: login,
+  confirmação por código e saída.
 - `referencia/functions/_middleware.js`: bloqueio de caminhos codificados para áreas protegidas.
 - `referencia/functions/app/_middleware.js` e `api/app/_middleware.js`: proteção das páginas e da API
   (`/app` e `/api/app` são exemplos; troque pelos caminhos do projeto e atualize `PROTEGIDOS`).
 - `referencia/tests/auth.test.js` e `tests/apoio/d1.js`: os testes de segurança, sem rede.
 
-Variáveis: `GOOGLE_CLIENT_ID`, `AUTH_ORIGEM` (ex.: `https://seusite.com.br`), `ADMINS_INICIAIS` (e-mails separados
-por vírgula, só para a primeira instalação; guarde como variável do servidor, nunca no repositório).
+Variáveis: `GOOGLE_CLIENT_ID`, `AUTH_ORIGEM` (ex.: `https://seusite.com.br`), `AUTH_MODO` (`google` para ligar),
+`ADMINS_INICIAIS` (e-mails separados por vírgula, só para a primeira instalação; guarde como variável do servidor, nunca
+no repositório) e, para e-mails fora do Gmail/Workspace, o binding `EMAIL` (send_email) com `EMAIL_REMETENTE`
+(endereço de um domínio habilitado para envio) e, opcionalmente, `EMAIL_NOME`. Segredos locais ficam em `.dev.vars`,
+que o `.gitignore` já exclui.

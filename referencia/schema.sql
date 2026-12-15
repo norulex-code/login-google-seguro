@@ -45,6 +45,20 @@ CREATE TABLE IF NOT EXISTS oauth_estados (
   volta TEXT,
   expira_em TEXT NOT NULL
 );
+-- Primeira vinculação de e-mails fora do Gmail/Workspace: aguarda o código de uso único enviado ao e-mail.
+-- id_hash = SHA-256 do token do cookie do navegador; codigo_hash = SHA-256(id_hash + ':' + código).
+CREATE TABLE IF NOT EXISTS vinculos_pendentes (
+  id_hash TEXT PRIMARY KEY,
+  usuario TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  email TEXT NOT NULL,
+  codigo_hash TEXT NOT NULL,
+  tentativas INTEGER NOT NULL DEFAULT 0,
+  volta TEXT,
+  criado_em TEXT NOT NULL,
+  expira_em TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_vinculos_pendentes_usuario ON vinculos_pendentes (usuario);
 -- Auditoria de logins, recusas, vínculos e desvínculos.
 CREATE TABLE IF NOT EXISTS auditoria (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

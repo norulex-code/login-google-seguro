@@ -1,7 +1,7 @@
 // POST /api/auth/google/retorno (form_post do Google): valida state, ID Token e cria a sessão.
-import { configGoogle, origemPublica, verificarIdToken, ErroToken, sha256, iguais } from '../../../_lib/google.js';
-import { lerCookie, COOKIE_ESTADO, apagarEstado, criarSessao, cookieSessao } from '../../../_lib/sessao.js';
-import { resolverLogin } from '../../../_lib/identidade.js';
+import { configGoogle, loginGoogleAtivo, origemPublica, verificarIdToken, ErroToken, sha256, iguais } from '../../../_lib/google.js';
+import { lerCookie, COOKIE_ESTADO, apagarEstado, criarSessao, cookieSessao, cookieVinculo } from '../../../_lib/sessao.js';
+import { resolverLogin, iniciarConfirmacao } from '../../../_lib/identidade.js';
 import { garantirEsquema, ErroHttp, agora, stmtAuditoria } from '../../../_lib/db.js';
 import { pagina, esc } from '../../../_lib/pagina.js';
 
@@ -9,7 +9,7 @@ const falha = (titulo, texto, status) => pagina(titulo, texto, status, { headers
 
 export async function onRequestPost({ request, env }) {
   const cfg = configGoogle(env);
-  if (!cfg) return pagina('Login indisponível', 'O login com o Google ainda não foi configurado neste servidor.', 503);
+  if (!cfg || !loginGoogleAtivo(env)) return falha('Login indisponível', 'O login com o Google não está ativo neste servidor.', 503);
   if (origemPublica(request, cfg) !== cfg.origem) return falha('Login inválido', 'Endereço de retorno não autorizado.', 400);
 
   let form;
@@ -22,10 +22,9 @@ export async function onRequestPost({ request, env }) {
   if (!state || !doCookie || !iguais(state, doCookie)) return falha('Login expirado', 'A tentativa de login não corresponde a este navegador ou expirou. Comece de novo.', 400);
   const db = env.DB;
   await garantirEsquema(db);
-  const h = await sha256(state);
-  const est = await db.prepare('SELECT nonce, volta, expira_em FROM oauth_estados WHERE id_hash = ?').bind(h).first();
-  await db.prepare('DELETE FROM oauth_estados WHERE id_hash = ?').bind(h).run();
-  if (!est || est.expira_em <= agora()) return falha('Login expirado', 'A tentativa de login expirou ou já foi usada. Comece de novo.', 400);
+  // Consumo atômico: ler e apagar numa só instrução. Duas requisições com o mesmo state não passam as duas.
+  const est = await db.prepare('DELETE FROM oauth_estados WHERE id_hash = ? AND expira_em > ? RETURNING nonce, volta').bind(await sha256(state), agora()).first();
+  if (!est) return falha('Login expirado', 'A tentativa de login expirou ou já foi usada. Comece de novo.', 400);
 
   let claims;
   try {
@@ -39,6 +38,14 @@ export async function onRequestPost({ request, env }) {
   let r;
   try {
     r = await resolverLogin(db, claims, env);
+    if (r.pendente) {
+      // E-mail fora do Gmail/Workspace: envia um código e pede a confirmação; a conta ainda não mudou.
+      const token = await iniciarConfirmacao(db, env, { ...r, volta: est.volta });
+      const hs = new Headers({ location: cfg.origem + '/api/auth/google/confirmar', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+      hs.append('set-cookie', cookieVinculo(token));
+      hs.append('set-cookie', apagarEstado());
+      return new Response(null, { status: 303, headers: hs });
+    }
   } catch (e) {
     if (e instanceof ErroHttp) {
       await stmtAuditoria(db, null, 'sessao', null, 'login_recusado', null, { motivo: e.message, email: claims.email || null }).run().catch(() => {});
@@ -53,4 +60,3 @@ export async function onRequestPost({ request, env }) {
   hs.append('set-cookie', apagarEstado());
   return new Response(null, { status: 303, headers: hs });
 }
-
