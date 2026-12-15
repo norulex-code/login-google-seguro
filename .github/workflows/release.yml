@@ -1,15 +1,29 @@
-# Publica a skill quando uma tag de versão (v*) é enviada: testa, empacota a partir da árvore Git do commit
-# da tag, procura segredos, e só então cria a Release com o ZIP, o SHA256SUMS e a atestação de procedência.
+# Publica a skill: testa, empacota a partir da árvore Git do commit, procura segredos e só então cria a Release
+# com o ZIP, o SHA256SUMS e a atestação de procedência. Dois jeitos de disparar:
+#   - enviar uma tag de versão (git push origin v1.2.3);
+#   - Actions → "Publicar skill" → Run workflow, informando a versão: só a partir de main; a tag é criada no
+#     commit testado. Só quem tem permissão de escrita no repositório consegue disparar.
 name: Publicar skill
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      versao:
+        description: 'Versão a publicar (ex.: v1.2.3)'
+        required: true
+        type: string
 permissions:
   contents: read
+concurrency:
+  group: publicar-skill
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.versao.outputs.tag }}
     env:
       GITLEAKS_VERSAO: 8.30.1
       GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -18,6 +32,22 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Versão
+        id: versao
+        env:
+          EVENTO: ${{ github.event_name }}
+          VERSAO: ${{ inputs.versao }}
+        run: |
+          set -eu
+          if [ "$EVENTO" = workflow_dispatch ]; then
+            [ "$GITHUB_REF" = refs/heads/main ] || { echo "publique a partir de main"; exit 1; }
+            TAG="$VERSAO"
+            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then echo "a tag $TAG já existe"; exit 1; fi
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+          echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "versão inválida: $TAG"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -83,9 +113,13 @@ jobs:
       - name: Criar a Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          EVENTO: ${{ github.event_name }}
         run: |
           set -eu
-          gh release create "$GITHUB_REF_NAME" \
+          # Por tag: a tag já existe e tem de ser a do commit testado. Manual: a tag é criada no commit testado.
+          if [ "$EVENTO" = workflow_dispatch ]; then ALVO="--target $GITHUB_SHA"; else ALVO="--verify-tag"; fi
+          gh release create "$TAG" \
             dist/login-google-seguro.zip dist/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$GITHUB_REF_NAME" --notes "Commit de origem: $GITHUB_SHA"
+            --repo "$GITHUB_REPOSITORY" $ALVO \
+            --title "$TAG" --notes "Commit de origem: $GITHUB_SHA"

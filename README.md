@@ -99,12 +99,16 @@ modo desligado, sessões, CSRF e caminhos codificados.
 
 ## Publicar uma versão (mantenedores)
 
-O ZIP não fica no Git. Para publicar, envie uma tag de versão:
+O ZIP não fica no Git. Para publicar, use um dos dois caminhos:
 
-```sh
-git tag -a v1.1.0 -m "v1.1.0"
-git push origin v1.1.0
-```
+- **Pelo GitHub**: Actions → **Publicar skill** → **Run workflow** (branch `main`) e informe a versão, ex.: `v1.1.0`.
+  A tag é criada no commit testado.
+- **Pelo terminal**: envie uma tag de versão.
+
+  ```sh
+  git tag -a v1.1.0 -m "v1.1.0"
+  git push origin v1.1.0
+  ```
 
 O workflow `Publicar skill` roda os testes, gera o ZIP com `git archive` a partir do commit da tag, confere o
 conteúdo contra o commit, procura segredos com o Gitleaks e só então cria a Release com o ZIP, o `SHA256SUMS` e a
