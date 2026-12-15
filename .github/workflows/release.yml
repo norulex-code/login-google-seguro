@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       versao:
-        description: 'Versão a publicar (ex.: v1.2.3)'
+        description: 'Versão a publicar (ex.: v1.2.3 ou 1.2.3)'
         required: true
         type: string
 permissions:
@@ -41,7 +41,7 @@ jobs:
           set -eu
           if [ "$EVENTO" = workflow_dispatch ]; then
             [ "$GITHUB_REF" = refs/heads/main ] || { echo "publique a partir de main"; exit 1; }
-            TAG="$VERSAO"
+            TAG="v${VERSAO#v}"
             if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then echo "a tag $TAG já existe"; exit 1; fi
           else
             TAG="$GITHUB_REF_NAME"
