@@ -117,4 +117,4 @@ atestação de procedência. Se algum passo falhar, nada é publicado. Recomenda
 
 ## Licença
 
-[MIT](LICENSE)
+[Licença proprietária Norulex](LICENSE): uso exclusivo de Norulex. É proibido copiar, distribuir, modificar ou criar obras derivadas sem autorização por escrito.
